@@ -26,24 +26,30 @@ export function SettingsProvider(props: { children: any }) {
   let initialized = false;
 
   onMount(() => {
-    const savedSettings = localStorage.getItem("settings");
-    if (savedSettings) {
-      try {
-        const parsed = JSON.parse(savedSettings);
-        setMode(parsed.mode ?? Mode.none);
-        setTitles(parsed.titles ?? []);
-        setCurrentTitle(parsed.currentTitle);
-        setIsDub(parsed.isDub ?? false);
-        setEpisodeNumber(parsed.episodeNumber);
-        setTimestamp(parsed.timestamp ?? 0);
-        setSearchTerm(parsed.searchTerm);
-        setWatchLog(parsed.watchLog ?? []);
-      } catch (err) {
-        console.error("Failed to parse saved settings", err);
-      }
-    }
+    try {
+      const savedSettings = localStorage.getItem("settings");
 
-    initialized = true;
+      if (savedSettings) {
+        const parsed = JSON.parse(savedSettings);
+
+        setMode(parsed.mode ?? Mode.none);
+        setTitles(Array.isArray(parsed.titles) ? parsed.titles : []);
+        setCurrentTitle(parsed.currentTitle ?? undefined);
+        setIsDub(parsed.isDub ?? false);
+        setEpisodeNumber(parsed.episodeNumber ?? undefined);
+        setTimestamp(parsed.timestamp ?? 0);
+        setSearchTerm(parsed.searchTerm ?? undefined);
+        setSearchType(parsed.searchType ?? SearchType.text);
+        setPage(
+          typeof parsed.page === "number" && parsed.page > 0 ? parsed.page : 1,
+        );
+        setWatchLog(Array.isArray(parsed.watchLog) ? parsed.watchLog : []);
+      }
+    } catch (err) {
+      console.error("Failed to load saved settings", err);
+    } finally {
+      initialized = true;
+    }
   });
 
   createEffect(() => {
@@ -57,6 +63,8 @@ export function SettingsProvider(props: { children: any }) {
       episodeNumber: episodeNumber(),
       timestamp: timestamp(),
       searchTerm: searchTerm(),
+      searchType: searchType(),
+      page: page(),
       watchLog: watchLog(),
     };
 

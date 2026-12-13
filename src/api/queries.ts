@@ -1,225 +1,234 @@
-import { gql } from "@urql/core";
-import { decodeTobeparsed } from "./decodeUrl";
+const MIRURO_BASE = import.meta.env.VITE_MIRURO_BASE || "/miruro";
 
-const defaultLimit = 6;
+const USER_AGENT =
+  "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36";
+
+export interface Anime {
+  id: string;
+  watchId: string;
+  title: string;
+  englishTitle?: string;
+  romajiTitle?: string;
+  anilistId?: string;
+  malId?: string;
+}
+
+export interface Episode {
+  number: number;
+  id: string;
+}
 
 export interface EpisodeVariables {
   showId: string;
   episodeString: string;
-  translationType: string;
+  translationType: "sub" | "dub";
 }
 
-export interface SourceUrl {
-  sourceUrl: string;
-  priority: number;
-  sourceName: string;
-  type: string;
-  className: string;
-  streamerId: string;
-  sandbox?: string;
-  downloads?: {
-    sourceName: string;
-    downloadUrl: string;
-  };
-}
-
-const AGENT =
-  "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:109.0) Gecko/20100101 Firefox/121.0";
-const ALLANIME_API = import.meta.env.DEV
-  ? "/api"
-  : "https://api.allanime.day/api";
-const EPISODE_QUERY_HASH =
-  "d405d0edd690624b66baba3068e0edc3ac90f1597d898a1ec8db4e5c43c00fec";
-
-export async function fetchEpisodeUrls(
-  episodeVariables: EpisodeVariables,
-): Promise<SourceUrl[]> {
-  const variables = JSON.stringify({
-    showId: episodeVariables.showId,
-    translationType: episodeVariables.translationType,
-    episodeString: episodeVariables.episodeString,
-  });
-
-  const extensions = JSON.stringify({
-    persistedQuery: { version: 1, sha256Hash: EPISODE_QUERY_HASH },
-  });
-
-  const params = new URLSearchParams({ variables, extensions });
-  const response = await fetch(`${ALLANIME_API}?${params}`, {
+async function fetchMiruroPage(path: string): Promise<string> {
+  const response = await fetch(`${MIRURO_BASE}${path}`, {
     headers: {
-      "User-Agent": AGENT,
-      Referer: "https://youtu-chan.com",
-      Origin: "https://youtu-chan.com",
+      Accept: "text/html",
     },
   });
 
-  const json = await response.json();
-
-  if (json?.data?.tobeparsed) {
-    return await decodeTobeparsed(json.data.tobeparsed);
+  if (!response.ok) {
+    throw new Error(
+      `Miruro request failed: ${response.status} ${response.statusText}`,
+    );
   }
 
-  if (json?.data?.episode?.sourceUrls?.length) {
-    return json.data.episode.sourceUrls as SourceUrl[];
+  return response.text();
+}
+
+/**
+ * Extracts a quoted JavaScript property.
+ * Handles ordinary escaped quotes.
+ */
+function getStringProperty(
+  source: string,
+  property: string,
+): string | undefined {
+  const escaped = property.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const match = source.match(
+    new RegExp(`${escaped}\\s*:\\s*"((?:\\\\.|[^"\\\\])*)"`),
+  );
+
+  if (!match) return undefined;
+
+  return match[1].replace(/\\"/g, '"').replace(/\\\\/g, "\\");
+}
+
+/**
+ * Extracts an ID from an array such as:
+ * anilist:["123"]
+ */
+function getArrayId(source: string, property: string): string | undefined {
+  const escaped = property.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  return source.match(new RegExp(`${escaped}\\s*:\\s*\\[\\s*"([^"]+)"`))?.[1];
+}
+
+/**
+ * Finds the items array in Miruro's embedded page data.
+ *
+ * This is a lightweight parser for the page structure shown in
+ * the supplied ani-cli reference. It is not a general JavaScript parser.
+ */
+function extractSearchObjects(html: string): string[] {
+  const marker = "items:[";
+  const start = html.indexOf(marker);
+
+  if (start === -1) return [];
+
+  const arrayStart = start + marker.length;
+  const objects: string[] = [];
+
+  let depth = 0;
+  let objectStart = -1;
+  let inString = false;
+  let escaped = false;
+
+  for (let i = arrayStart; i < html.length; i++) {
+    const char = html[i];
+
+    if (inString) {
+      if (escaped) {
+        escaped = false;
+      } else if (char === "\\") {
+        escaped = true;
+      } else if (char === '"') {
+        inString = false;
+      }
+      continue;
+    }
+
+    if (char === '"') {
+      inString = true;
+      continue;
+    }
+
+    if (char === "{") {
+      if (depth === 0) objectStart = i;
+      depth++;
+    } else if (char === "}") {
+      depth--;
+
+      if (depth === 0 && objectStart !== -1) {
+        objects.push(html.slice(objectStart, i + 1));
+        objectStart = -1;
+      }
+    } else if (char === "]" && depth === 0) {
+      break;
+    }
   }
 
-  // fallback POST
-  const fallback = await fetch(ALLANIME_API, {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      "User-Agent": AGENT,
-      Referer: "https://allmanga.to",
-      Origin: "https://allmanga.to",
-    },
-    body: JSON.stringify({
-      variables: {
-        showId: episodeVariables.showId,
-        translationType: episodeVariables.translationType,
-        episodeString: episodeVariables.episodeString,
-      },
-      query: `query ($showId: String!, $translationType: VaildTranslationTypeEnumType!, $episodeString: String!) {
-        episode(showId: $showId translationType: $translationType episodeString: $episodeString) {
-          episodeString sourceUrls
-        }
-      }`,
-    }),
-  });
+  return objects;
+}
 
-  const fallbackJson = await fallback.json();
+function parseAnimeObject(source: string): Anime | null {
+  const id = getStringProperty(source, "id");
 
-  if (fallbackJson?.data?.tobeparsed) {
-    return await decodeTobeparsed(fallbackJson.data.tobeparsed);
+  if (!id) return null;
+
+  const englishTitle = getStringProperty(source, "english");
+  const romajiTitle = getStringProperty(source, "romaji");
+
+  const anilistId = getArrayId(source, "anilist");
+  const malId = getArrayId(source, "mal");
+
+  const title = englishTitle || romajiTitle || id;
+
+  return {
+    id,
+    watchId: id,
+    title,
+    englishTitle,
+    romajiTitle,
+    anilistId,
+    malId,
+  };
+}
+
+/**
+ * Search Miruro.
+ */
+export async function searchAnime(query: string): Promise<Anime[]> {
+  const trimmedQuery = query.trim();
+
+  if (!trimmedQuery) return [];
+
+  const html = await fetchMiruroPage(
+    `/search?q=${encodeURIComponent(trimmedQuery)}`,
+  );
+
+  return extractSearchObjects(html)
+    .map(parseAnimeObject)
+    .filter((anime): anime is Anime => anime !== null);
+}
+
+/**
+ * Retrieve available episode numbers.
+ *
+ * Miruro exposes episode numbers in its watch page data.
+ */
+export async function fetchShowEpisodes(showId: string): Promise<Episode[]> {
+  if (!showId) return [];
+
+  const html = await fetchMiruroPage(
+    `/watch/${encodeURIComponent(showId)}/x?ep=1`,
+  );
+
+  const matches = html.matchAll(
+    /[,{;]number:([0-9]+(?:\.[0-9]+)?)|\.number=([0-9]+(?:\.[0-9]+)?)/g,
+  );
+
+  const numbers = new Set<number>();
+
+  for (const match of matches) {
+    const number = Number(match[1] ?? match[2]);
+
+    if (Number.isFinite(number)) {
+      numbers.add(number);
+    }
   }
 
-  return fallbackJson?.data?.episode?.sourceUrls ?? [];
+  return [...numbers]
+    .sort((a, b) => a - b)
+    .map((number) => ({
+      number,
+      id: String(number),
+    }));
 }
 
-export function searchQuery(
-  query: string,
-  page: number = 1,
-  limit: number = defaultLimit,
-) {
-  return {
-    query: gql`
-      query SearchAnime(
-        $search: SearchInput
-        $limit: Int
-        $page: Int
-        $countryOrigin: VaildCountryOriginEnumType
-      ) {
-        shows(
-          search: $search
-          limit: $limit
-          page: $page
-          countryOrigin: $countryOrigin
-        ) {
-          edges {
-            _id
-            englishName
-            name
-            thumbnail
-            __typename
-            availableEpisodesDetail
-            lastEpisodeTimestamp
-          }
-        }
-      }
-    `,
-    variables: {
-      search: { allowAdult: false, allowUnknown: false, query },
-      limit,
-      page,
-      countryOrigin: "ALL",
-    },
-  };
+/**
+ * Fetch the Miruro page containing a particular episode.
+ *
+ * The decoder/parser will extract tracks, servers and streams
+ * from this HTML in the next step.
+ */
+export async function fetchEpisodePage(
+  variables: EpisodeVariables,
+): Promise<string> {
+  const { showId, episodeString } = variables;
+
+  if (!showId || !episodeString) {
+    throw new Error("A show ID and episode number are required.");
+  }
+
+  return fetchMiruroPage(
+    `/watch/${encodeURIComponent(showId)}/x?ep=${encodeURIComponent(episodeString)}`,
+  );
 }
 
-export function popularQuery(page: number = 1, limit: number = defaultLimit) {
-  return {
-    query: gql`
-      query SearchAnime(
-        $limit: Int
-        $page: Int
-        $countryOrigin: VaildCountryOriginEnumType
-      ) {
-        shows(
-          search: { sortBy: Top }
-          limit: $limit
-          page: $page
-          countryOrigin: $countryOrigin
-        ) {
-          edges {
-            _id
-            englishName
-            name
-            thumbnail
-            __typename
-            availableEpisodesDetail
-            lastEpisodeTimestamp
-          }
-        }
-      }
-    `,
-    variables: {
-      search: { allowAdult: false, allowUnknown: false },
-      limit,
-      page,
-      countryOrigin: "ALL",
-    },
-  };
-}
+/**
+ * Compatibility helper for callers that need the show page.
+ *
+ * Miruro's supplied reference does not show a separate GraphQL
+ * show-details endpoint. Search results are the source of metadata.
+ */
+export async function getShow(showId: string): Promise<Anime | null> {
+  if (!showId) return null;
 
-export function newQuery(page: number = 1, limit: number = defaultLimit) {
-  return {
-    query: gql`
-      query SearchAnime(
-        $limit: Int
-        $page: Int
-        $countryOrigin: VaildCountryOriginEnumType
-      ) {
-        shows(
-          search: { sortBy: Recent }
-          limit: $limit
-          page: $page
-          countryOrigin: $countryOrigin
-        ) {
-          edges {
-            _id
-            englishName
-            name
-            thumbnail
-            __typename
-            availableEpisodesDetail
-            lastEpisodeTimestamp
-          }
-        }
-      }
-    `,
-    variables: {
-      search: { allowAdult: false, allowUnknown: false },
-      limit,
-      page,
-      countryOrigin: "ALL",
-    },
-  };
-}
+  const results = await searchAnime(showId);
 
-export function getShow(showId: string) {
-  return {
-    query: gql`
-      query Show($showId: String!) {
-        show(_id: $showId) {
-          _id
-          name
-          englishName
-          lastEpisodeTimestamp
-          thumbnail
-          nextAiringEpisode
-          availableEpisodesDetail
-        }
-      }
-    `,
-    variables: { showId },
-  };
+  return results.find((anime) => anime.watchId === showId) ?? null;
 }

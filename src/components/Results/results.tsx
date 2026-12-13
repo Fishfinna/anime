@@ -9,7 +9,7 @@ import {
 } from "solid-js";
 import { SettingsContext } from "../../context/settingsContext";
 import { Mode, SearchType } from "../../types/settings";
-import { client, searchQuery, newQuery, popularQuery } from "../../api";
+import { client } from "../../api";
 import { Icon } from "../Icons/icon";
 
 import "./results.scss";
